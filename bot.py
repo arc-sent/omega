@@ -14,10 +14,9 @@ from io import BytesIO
 from datetime import datetime, timedelta, time as dtime
 
 import pytz
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.dates as mdates
+# matplotlib (и numpy под ним) импортируется лениво — в функциях графиков через
+# metrics._plt(): если библиотека не загрузится (как с numpy под x86-64-v2 на CPU сервера),
+# сломаются только графики, а не запуск бота и публикация.
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
@@ -1501,6 +1500,7 @@ def _build_stats_chart(telegram_id: int, period: str) -> bytes | None:
         xlabel = "Дата"
         title = "Публикации за всё время"
 
+    plt = metrics._plt()
     fig, ax = plt.subplots(figsize=(10, 4))
     bar_color = "#5b9bd5"
     bars = ax.bar(range(len(labels)), values, color=bar_color, width=0.6, zorder=3)
