@@ -6,7 +6,7 @@ Telegram-бот, который автоматически публикует в
 вк» (ручная публикация — отсюда переиспользован downloader.py и логика VK).
 
 ## Стек
-- Python 3.10+, python-telegram-bot[job-queue]==21.6, yt-dlp, requests, pytz, python-dotenv.
+- Python 3.11+ (в образе 3.12), python-telegram-bot[job-queue]==21.6, yt-dlp, requests, pytz, python-dotenv.
 - ffmpeg обязателен (перекодирование в H.264).
 
 ## Архитектура (модель данных)
@@ -77,6 +77,11 @@ Telegram-бот, который автоматически публикует в
   скрипты решения проверок (`yt-dlp-ejs`) приходят с `yt-dlp[default]` в requirements.
 - yt-dlp ставится при сборке образа; обновить его — пересобрать без кэша
   (`docker compose build --no-cache`), `pip install` на хосте контейнер не видит.
+- **Базовый образ — python:3.12-slim, не ниже 3.11**: yt-dlp и yt-dlp-ejs с конца 2026
+  требуют >=3.11. На 3.10 pip молча ставил старые версии (yt-dlp 2026.10.21, ejs 0.8.0),
+  решатель n-challenge падал (`addOnDisposeCallback is not a function`) — весь YouTube
+  «Requested format is not available». Проверка версий в контейнере: `ytdiag.sh`
+  на сервере (`sudo docker compose exec -T bot sh -s < ytdiag.sh`).
 
 ## Прокси для скачивания (TikTok, VLESS)
 - `DOWNLOAD_PROXY` (env, **передаётся в контейнер через compose**): TikTok сначала
