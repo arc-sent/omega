@@ -94,6 +94,7 @@ def init_db() -> None:
                 order_dir      TEXT NOT NULL DEFAULT 'old',
                 enabled        INTEGER NOT NULL DEFAULT 1,
                 allow_repost   INTEGER NOT NULL DEFAULT 0,
+                banner         TEXT,
                 FOREIGN KEY (telegram_id) REFERENCES users(telegram_id)  ON DELETE CASCADE,
                 FOREIGN KEY (source_id)   REFERENCES sources(id)         ON DELETE CASCADE,
                 FOREIGN KEY (group_id)    REFERENCES vk_groups(id)       ON DELETE CASCADE,
@@ -198,6 +199,9 @@ def init_db() -> None:
         rule_cols = {row[1] for row in conn.execute("PRAGMA table_info(rules)")}
         if "allow_repost" not in rule_cols:
             conn.execute("ALTER TABLE rules ADD COLUMN allow_repost INTEGER NOT NULL DEFAULT 0")
+        # Настройки анимированной плашки «Подписаться» (JSON, см. banner.parse_config).
+        if "banner" not in rule_cols:
+            conn.execute("ALTER TABLE rules ADD COLUMN banner TEXT")
 
         src_cols = {row[1] for row in conn.execute("PRAGMA table_info(sources)")}
         for col, defn in [
@@ -626,7 +630,7 @@ def add_rule(
 def update_rule(rule_id: int, **fields) -> None:
     allowed = {
         "videos_per_day", "slots", "description",
-        "min_duration", "max_duration", "order_dir", "enabled", "allow_repost",
+        "min_duration", "max_duration", "order_dir", "enabled", "allow_repost", "banner",
     }
     sets, values = [], []
     for key, value in fields.items():

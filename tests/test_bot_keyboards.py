@@ -152,3 +152,15 @@ def test_metrics_kb_callbacks_parse_back():
             assert parsed in metrics.SCOPES and action
     assert bot._parse_metrics_callback("met_chart_30_all") == ("chart_30", "all")
     assert bot._parse_metrics_callback("met_refresh") == ("refresh", "bot")
+
+
+def test_banner_menu_callbacks_are_registered(user_group_source):
+    """Все кнопки меню плашки и кнопка в карточке правила ловятся обработчиками."""
+    u = user_group_source
+    rid = db.add_rule(u["telegram_id"], u["source_id"], u["group_id"])
+    r = db.get_rule(rid)
+    callbacks = _callbacks(bot.banner_kb(r)) + _callbacks(bot.rule_detail_kb(r))
+    assert f"bn_open_{rid}" in callbacks
+    for cb in callbacks:
+        assert any(p.match(cb) for p in _registered_patterns()), cb
+    assert "Плашка" in bot.banner_text(r) and "🏷 Плашка: выкл" in bot.rule_detail_text(r)

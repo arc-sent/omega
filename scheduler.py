@@ -16,6 +16,7 @@ from datetime import datetime, time as dtime, timedelta
 
 import pytz
 
+import banner
 import db
 import video_processor
 from downloader import (
@@ -113,7 +114,7 @@ async def _download(url: str, vk_token: str | None) -> tuple[str, str]:
 
 async def _process(file_path: str, telegram_id: int, *, url: str | None = None,
                    platform: str | None = None, vk_group_id: int | None = None,
-                   vk_group_name: str | None = None) -> tuple[str, str]:
+                   vk_group_name: str | None = None, banner_job=None) -> tuple[str, str]:
     """Прогнать скачанный ролик через video_processor согласно настройке.
 
     Возвращает (путь для публикации, пометка для уведомления владельцу).
@@ -123,15 +124,15 @@ async def _process(file_path: str, telegram_id: int, *, url: str | None = None,
     уходит оригинал, а ошибка попадает в /errors.
     """
     mode = db.get_setting(video_processor.SETTING_MODE, video_processor.OFF)
-    if not video_processor.is_enabled(mode):
+    if not video_processor.is_enabled(mode) and banner_job is None:
         return file_path, ""
     downscale = db.get_setting(video_processor.SETTING_DOWNSCALE, "0") == "1"
 
     loop = asyncio.get_running_loop()
     try:
         async with _process_semaphore():
-            new_path, status, detail = await loop.run_in_executor(
-                None, video_processor.process_video, file_path, mode, downscale
+            new_path, status, detail, warnings = await loop.run_in_executor(
+                None, video_processor.render_video, file_path, mode, downscale, banner_job
             )
     except Exception as exc:  # сам вызов не должен ронять публикацию
         logger.exception("Обработка видео: непредвиденный сбой")
@@ -139,17 +140,41 @@ async def _process(file_path: str, telegram_id: int, *, url: str | None = None,
                       url=url, vk_group_id=vk_group_id, vk_group_name=vk_group_name)
         return file_path, "⚠️ обработка не удалась — оригинал (см. /errors)"
 
+    # Плашка не удалась — ролик всё равно уходит (без неё), а причина — в /errors.
+    for warning in warnings:
+        _record_error(telegram_id, RuntimeError(warning), stage="плашка", platform=platform,
+                      url=url, vk_group_id=vk_group_id, vk_group_name=vk_group_name)
+    warn_note = "\n⚠️ плашка не наложена (см. /errors)" if warnings else ""
+
     if status == "done":
         video_processor.cleanup(file_path)  # исходник больше не нужен
-        return new_path, f"🎬 {detail}"
+        return new_path, f"🎬 {detail}{warn_note}"
     if status == "skipped":
-        return file_path, f"🎬 без обработки ({detail})"
+        if not video_processor.is_enabled(mode):  # обработка выключена, не вышла только плашка
+            return file_path, f"🎬 {detail}{warn_note}"
+        return file_path, f"🎬 без обработки ({detail}){warn_note}"
     if status == "failed":
         _record_error(telegram_id, RuntimeError(detail), stage="обработка видео",
                       platform=platform, url=url, vk_group_id=vk_group_id,
                       vk_group_name=vk_group_name)
         return file_path, "⚠️ обработка не удалась — оригинал (см. /errors)"
     return file_path, ""
+
+
+def _banner_job(rule_id: int, vk_token: str | None, vk_group_id: int, group_name: str):
+    """BannerJob, если у правила включена плашка, иначе None."""
+    try:  # настройки плашки не должны срывать публикацию
+        rule = db.get_rule(rule_id)
+        cfg = banner.parse_config(rule["banner"]) if rule else None
+    except Exception:
+        logger.exception("Плашка: не удалось прочитать настройки правила %s", rule_id)
+        return None
+    if not cfg:
+        return None
+    if not cfg["enabled"]:
+        return None
+    return banner.BannerJob(cfg=cfg, vk_token=vk_token, vk_group_id=vk_group_id,
+                            group_name=group_name)
 
 
 # ─── Публикация с семафором и ретраями ────────────────────────────────────────
@@ -644,6 +669,7 @@ async def _publish_job(context) -> None:
         file_path, proc_note = await _process(
             file_path, telegram_id, url=url, platform=platform,
             vk_group_id=vk_group_id, vk_group_name=group_name,
+            banner_job=_banner_job(rule_id, vk_token, vk_group_id, group_name),
         )
         await _publish_to_vk(account_id, vk_token, vk_group_id, file_path,
                              title, sent_description)

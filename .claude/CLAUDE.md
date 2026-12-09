@@ -113,7 +113,7 @@ Telegram-бот, который автоматически публикует в
 
 ## Проверка после изменений
 ```bash
-python -m py_compile bot.py db.py vk.py scheduler.py source_reader.py downloader.py account_source.py parser_youtube.py
+python -m py_compile bot.py db.py vk.py scheduler.py source_reader.py downloader.py account_source.py parser_youtube.py banner.py video_processor.py
 python -m pytest -q
 # логика без сети: DATA_DIR=$(mktemp -d), init_db, plan_rule с фейковым job_queue
 ```
@@ -183,6 +183,28 @@ python -m pytest -q
 - Метаданные не стираются в пустоту: `-map_metadata -1` + правдоподобный набор
   «снято на телефон» (creation_time, make/model/com.android.*, аппаратный encoder).
   `-fflags/-flags +bitexact` глушит Lavf/Lavc; тег encoder потока перекрывается явно.
+
+## Плашка «Подписаться» (banner.py)
+- Анимированная плашка поверх ролика **на правило**: `rules.banner` — JSON (`banner.parse_config`
+  чинит мусор к умолчаниям, `dump_config`). Меню в боте: карточка правила → «🏷 Плашка»
+  (`bn_*` → `banner_button`; тексты «Название/Подпись/Кнопка» — через rule_edit_conv,
+  поля `btitle/bhint/bbtn`). «👁 Предпросмотр» присылает MP4-анимацию (`banner.preview`).
+- Дизайн — прототип `overlays/subscribe_banner.html`; на сервере браузера нет, поэтому
+  `banner.py` повторяет его таймлайн (@keyframes) на Pillow. Шрифт DejaVu берётся из
+  matplotlib (эмодзи из названий выкидываются — `clean_text`, DejaVu их не рисует).
+  Меняешь анимацию — меняй обе стороны.
+- Название и аватарка — из VK (`vk.fetch_group_brand`, groups.getById fields=photo_200)
+  **один раз**, дальше кеш `data/banners/group_<id>.*` без срока: обновляются только вручную
+  кнопкой «🔄 Название и аватарка» (`group_brand(..., refresh=True)`, ошибка видна юзеру) —
+  так захотел пользователь. Сбой VK при публикации → кеш / имя из бота и буква.
+- Клип одного цикла (4,5 с, полоса шириной с ролик, qtrle с альфой) кешируется по хэшу
+  настроек+названия+аватарки+размера (`data/banners/clip_*.mov`, чистка старше 7 дней).
+- Наложение — в `video_processor.render_video` **тем же проходом ffmpeg**, что и «Обработка»
+  (filter_complex: split клипа → setpts на секунды показа → overlay eof_action=pass).
+  Обработка выключена → пресет `BANNER_X264_PRESET` (superfast), метаданные не трогаются.
+  Ролики длиннее `BANNER_MAX_DURATION` (180 с) — без плашки.
+- **Инвариант**: плашка, как и обработка, публикацию не срывает — `render_video` отдаёт
+  предупреждения, scheduler пишет их в /errors (stage «плашка») и публикует ролик без неё.
 
 ## Метрика групп (metrics.py, только ADMIN_IDS; владелец — 968500846)
 - `/metrics` или кнопка «📊 Метрика»: свежий снимок подписчиков всех групп всех юзеров

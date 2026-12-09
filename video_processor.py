@@ -137,21 +137,36 @@ def _fake_metadata(now: datetime | None = None) -> list[str]:
 
 # ─── Сборка команды ───────────────────────────────────────────────────────────
 
-def build_command(src: str, dst: str, mode: str, *, scale: tuple[int, int] | None = None,
-                  metadata: list[str] | None = None) -> list[str]:
-    """Полная командная строка ffmpeg для перекодирования."""
-    preset = PRESETS[mode]
+def build_command(src: str, dst: str, mode: str | None, *, scale: tuple[int, int] | None = None,
+                  metadata: list[str] | None = None, overlay=None) -> list[str]:
+    """Полная командная строка ffmpeg для перекодирования.
+
+    mode=None — обработка выключена, но нужна плашка (overlay): кодируем пресетом
+    banner.X264_PRESET и исходные метаданные не трогаем.
+    overlay — banner.OverlayPlan: клип плашки накладывается в том же проходе.
+    """
+    fake = mode is not None
+    if fake:
+        x264, crf = PRESETS[mode]["x264"], PRESETS[mode]["crf"]
+    else:
+        import banner
+        x264, crf = banner.X264_PRESET, banner.X264_CRF
     cmd = []
     if NICE > 0 and shutil.which("nice"):
         cmd += ["nice", "-n", str(NICE)]
     cmd += ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src]
-    cmd += ["-map_metadata", "-1"]  # снести всё исходное: TikTok, GPS, encoder
-    if scale:
+    if overlay is not None:
+        import banner
+        cmd += ["-i", overlay.clip, "-filter_complex", banner.filter_graph(overlay, scale),
+                "-map", "[vout]", "-map", "0:a?"]
+    elif scale:
         cmd += ["-vf", f"scale={scale[0]}:{scale[1]}"]
+    if fake:
+        cmd += ["-map_metadata", "-1"]  # снести всё исходное: TikTok, GPS, encoder
     cmd += [
         "-c:v", "libx264",
-        "-preset", preset["x264"],
-        "-crf", str(preset["crf"]),
+        "-preset", x264,
+        "-crf", str(crf),
         "-pix_fmt", "yuv420p",
         "-profile:v", "high",
         # На 1 ядре многопоточность x264 только добавляет переключений контекста.
@@ -162,7 +177,8 @@ def build_command(src: str, dst: str, mode: str, *, scale: tuple[int, int] | Non
         # use_metadata_tags нужен, чтобы mp4 принял нестандартные ключи (com.android.*)
         "-movflags", "+faststart+use_metadata_tags",
     ]
-    cmd += metadata if metadata is not None else _fake_metadata()
+    if fake:
+        cmd += metadata if metadata is not None else _fake_metadata()
     cmd.append(dst)
     return cmd
 
@@ -170,7 +186,7 @@ def build_command(src: str, dst: str, mode: str, *, scale: tuple[int, int] | Non
 # ─── Точка входа ──────────────────────────────────────────────────────────────
 
 def process_video(path: str, mode: str, downscale: bool = False) -> tuple[str, str, str]:
-    """Обработать ролик перед публикацией.
+    """Обработать ролик перед публикацией (без плашки).
 
     Возвращает (путь, статус, деталь):
       ("…исх",  "off",     "")                — обработка выключена;
@@ -179,27 +195,76 @@ def process_video(path: str, mode: str, downscale: bool = False) -> tuple[str, s
       ("…исх",  "failed",  "текст ошибки")    — сбой, публиковать оригинал.
     Исходный файл при успехе удаляет вызывающий (см. scheduler._publish_job).
     """
-    if not is_enabled(mode):
-        return path, OFF, ""
+    return render_video(path, mode, downscale)[:3]
+
+
+def render_video(path: str, mode: str | None, downscale: bool = False,
+                 banner_job=None) -> tuple[str, str, str, list[str]]:
+    """Обработка + анимированная плашка (banner.BannerJob) одним проходом ffmpeg.
+
+    Статусы — как у process_video; четвёртый элемент — предупреждения о плашке
+    (не удалась отрисовка/наложение): их вызывающий пишет в /errors. Плашка, как и
+    обработка, публикацию НЕ срывает: сломалась — уходит ролик без неё.
+    """
+    proc_on = is_enabled(mode)
+    if not proc_on and banner_job is None:
+        return path, OFF, "", []
 
     info = _probe(path)
     duration = info.get("duration")
-    # Неизвестную длительность лимит не отбрасывает (как и фильтры правил).
-    if duration and duration > MAX_DURATION:
-        return path, "skipped", f"> {MAX_DURATION} с"
-
+    width, height = info.get("width"), info.get("height")
     scale = None
-    if downscale and info.get("width") and info.get("height"):
-        scale = _scale_size(info["width"], info["height"])
+    if proc_on and downscale and width and height:
+        scale = _scale_size(width, height)
 
+    warnings: list[str] = []
+    notes: list[str] = []
+    plan = None
+    if banner_job is not None:
+        import banner
+        if duration and duration > banner.MAX_DURATION:
+            notes.append(f"без плашки (> {banner.MAX_DURATION} с)")
+        elif not (width and height):
+            warnings.append("плашка: ffprobe не отдал размер кадра")
+        else:
+            out_w, out_h = scale or (width, height)
+            try:
+                plan = banner_job.plan(out_w, out_h, duration)
+            except Exception as exc:
+                logger.exception("Плашка: не удалось подготовить клип")
+                warnings.append(f"плашка: {exc}")
+
+    if plan is None:
+        if not proc_on:
+            return path, "skipped", "; ".join(notes or ["без плашки"]), warnings
+        if duration and duration > MAX_DURATION:
+            return path, "skipped", "; ".join([f"> {MAX_DURATION} с"] + notes), warnings
+        new_path, status, detail = _encode(path, mode, scale, None, TIMEOUT)
+        if notes and status == "done":
+            detail += "; " + "; ".join(notes)
+        return new_path, status, detail, warnings
+
+    # Длинный ролик кодируется дольше: даём ffmpeg время пропорционально длительности.
+    timeout = max(TIMEOUT, int((duration or 0) * 5))
+    new_path, status, detail = _encode(path, mode if proc_on else None, scale, plan, timeout)
+    if status == "done":
+        return new_path, status, detail, warnings
+    warnings.append(f"плашка: {detail}")
+    if proc_on and not (duration and duration > MAX_DURATION):
+        new_path, status, detail = _encode(path, mode, scale, None, TIMEOUT)
+        return new_path, status, (detail + "; без плашки") if status == "done" else detail, warnings
+    return path, "skipped", "без плашки (ошибка ffmpeg)", warnings
+
+
+def _encode(path: str, mode: str | None, scale, overlay, timeout: int) -> tuple[str, str, str]:
     out_path = f"{path}.proc.mp4"
-    cmd = build_command(path, out_path, mode, scale=scale)
+    cmd = build_command(path, out_path, mode, scale=scale, overlay=overlay)
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         cleanup(out_path)
-        logger.warning("Обработка видео: ffmpeg не уложился в %s с (%s)", TIMEOUT, path)
-        return path, "failed", f"ffmpeg не уложился в {TIMEOUT} с"
+        logger.warning("Обработка видео: ffmpeg не уложился в %s с (%s)", timeout, path)
+        return path, "failed", f"ffmpeg не уложился в {timeout} с"
     except Exception as exc:
         cleanup(out_path)
         logger.exception("Обработка видео: не удалось запустить ffmpeg")
@@ -211,9 +276,15 @@ def process_video(path: str, mode: str, downscale: bool = False) -> tuple[str, s
         logger.warning("Обработка видео не удалась: %s", err)
         return path, "failed", err
 
-    detail = PRESETS[mode]["x264"]
+    if mode is not None:
+        detail = PRESETS[mode]["x264"]
+    else:
+        import banner
+        detail = banner.X264_PRESET
     if scale:
         detail += f", {min(scale)}p"
+    if overlay is not None:
+        detail += ", плашка"
     logger.info("Видео обработано (%s): %s", detail, out_path)
     return out_path, "done", detail
 

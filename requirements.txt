@@ -9,6 +9,8 @@ pytz>=2024.1
 urllib3>=2.0.0
 cryptography>=42.0.0
 matplotlib>=3.8.0
+# Плашка «Подписаться» (banner.py) рисуется Pillow; он и так приходит с matplotlib.
+pillow>=10.0
 # Процессор сервера (QEMU Virtual CPU) без SSSE3/SSE4: NumPy >=2.4 собран под x86-64-v2 и
 # падает при импорте («NumPy was built with baseline optimizations (X86_V2)…»). 2.3.x
 # требует только SSE3. Не поднимать, пока сервер не сменит тип CPU.

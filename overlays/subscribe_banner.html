@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Плашка «Подпишись» — прототип</title>
+<style>
+  :root {
+    --accent: #0077ff;      /* цвет кнопки (по умолчанию — синий VK) */
+    --accent-dark: #005fd1;
+    --done: #3a3a3c;        /* кнопка после «подписки» */
+    --loop: 4.5s;           /* длительность одного цикла анимации */
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; gap: 32px; align-items: center; justify-content: center;
+    background: #15161a; color: #e9e9ee; font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  }
+
+  /* ---------- кадр 9:16 (1080x1920 в масштабе 1/3) ---------- */
+  .frame {
+    position: relative; width: 360px; height: 640px; overflow: hidden; border-radius: 18px;
+    background: linear-gradient(160deg, #3b4a6b, #1d2333 55%, #402a3a);
+    box-shadow: 0 20px 60px #0008;
+  }
+  .frame.transparent { background: repeating-conic-gradient(#2a2a2e 0 25%, #222226 0 50%) 0 0 / 20px 20px; }
+  .fake-video { position: absolute; inset: 0; display: grid; place-items: center; color: #ffffff30; font-size: 22px; letter-spacing: 2px; }
+  .frame.transparent .fake-video { display: none; }
+
+  /* ---------- сама плашка ---------- */
+  .banner {
+    position: absolute; left: 50%; top: 7%;
+    display: flex; align-items: center; gap: 9px;
+    padding: 8px 8px 8px 8px; max-width: 94%; border-radius: 999px;
+    background: rgba(18, 18, 22, .78); backdrop-filter: blur(6px);
+    box-shadow: 0 6px 24px #0007, inset 0 0 0 1px #ffffff1a;
+    white-space: nowrap;
+    transform: translate(-50%, 0);
+    animation: drop var(--loop) cubic-bezier(.2, .9, .25, 1.15) infinite;
+  }
+  .banner.pos-bottom { top: auto; bottom: 12%; animation-name: rise; }
+  .banner.pos-center { top: 46%; animation-name: pop; }
+
+  .avatar {
+    width: 38px; height: 38px; border-radius: 50%; flex: none;
+    display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff;
+    background: linear-gradient(135deg, var(--accent), #8a3ffc);
+    box-shadow: 0 0 0 2px #fff3;
+  }
+  .text { display: flex; flex-direction: column; line-height: 1.15; }
+  .text { min-width: 0; }
+  .text .name { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
+  .text .hint { font-size: 11px; color: #ffffffa0; overflow: hidden; text-overflow: ellipsis; }
+
+  .btn {
+    position: relative; overflow: hidden; display: flex; align-items: center; gap: 6px;
+    flex: none; height: 36px; padding: 0 13px; border-radius: 999px; font-weight: 800; font-size: 14px; color: #fff;
+    background: var(--accent);
+    animation: btn var(--loop) ease infinite;
+  }
+  .btn svg { width: 16px; height: 16px; flex: none; transform-origin: 50% 10%; animation: ring var(--loop) ease infinite; }
+  .btn .icon-done { display: block; position: absolute; left: 13px; opacity: 0; animation: label-b var(--loop) steps(1) infinite; }
+  .labels { display: grid; }
+  .labels > span { grid-area: 1 / 1; text-align: center; }
+  .btn .shine {
+    position: absolute; top: 0; bottom: 0; width: 40%; left: -60%;
+    background: linear-gradient(100deg, transparent, #ffffff80, transparent);
+    animation: shine var(--loop) ease-in-out infinite;
+  }
+  /* смена надписи на «Вы подписаны» — через две наложенные надписи */
+  .btn .label { animation: label-a var(--loop) steps(1) infinite; }
+  .btn .label-done { opacity: 0; animation: label-b var(--loop) steps(1) infinite; }
+  .btn .bell { animation: ring var(--loop) ease infinite, label-a var(--loop) steps(1) infinite; }
+
+  .cursor {
+    position: absolute; width: 26px; height: 26px; pointer-events: none;
+    right: -30px; top: 30px; opacity: 0;
+    animation: cursor var(--loop) ease-in-out infinite;
+  }
+  .cursor .ripple {
+    position: absolute; left: 2px; top: 2px; width: 10px; height: 10px; border-radius: 50%;
+    border: 2px solid #fff; opacity: 0; animation: ripple var(--loop) ease-out infinite;
+  }
+
+  /* ---------- таймлайн (проценты от --loop) ----------
+     0–10%  плашка выезжает     10–22% колокольчик звенит    22–34% блик
+     36–50% курсор подлетает    52% клик → «Вы подписаны»    52–80% держим
+     84–96% плашка уезжает */
+  @keyframes drop {
+    0%   { transform: translate(-50%, -260%); opacity: 0; }
+    10%  { transform: translate(-50%, 0);     opacity: 1; }
+    84%  { transform: translate(-50%, 0);     opacity: 1; }
+    96%, 100% { transform: translate(-50%, -260%); opacity: 0; }
+  }
+  @keyframes rise {
+    0%   { transform: translate(-50%, 260%); opacity: 0; }
+    10%  { transform: translate(-50%, 0);    opacity: 1; }
+    84%  { transform: translate(-50%, 0);    opacity: 1; }
+    96%, 100% { transform: translate(-50%, 260%); opacity: 0; }
+  }
+  @keyframes pop {
+    0%   { transform: translate(-50%, 0) scale(.3); opacity: 0; }
+    10%  { transform: translate(-50%, 0) scale(1);  opacity: 1; }
+    84%  { transform: translate(-50%, 0) scale(1);  opacity: 1; }
+    96%, 100% { transform: translate(-50%, 0) scale(.3); opacity: 0; }
+  }
+  @keyframes ring {
+    0%, 10% { transform: rotate(0); }
+    12% { transform: rotate(22deg); }  14% { transform: rotate(-20deg); }
+    16% { transform: rotate(16deg); }  18% { transform: rotate(-12deg); }
+    20% { transform: rotate(6deg); }   22%, 100% { transform: rotate(0); }
+  }
+  @keyframes shine { 0%, 22% { left: -60%; } 34%, 100% { left: 130%; } }
+  @keyframes cursor {
+    0%, 36% { opacity: 0; right: -40px; top: 60px; }
+    46% { opacity: 1; right: 26px; top: 14px; }
+    50% { opacity: 1; right: 26px; top: 14px; transform: scale(1); }
+    52% { transform: scale(.82); }
+    55% { transform: scale(1); }
+    70% { opacity: 1; right: 26px; top: 14px; }
+    78%, 100% { opacity: 0; right: -40px; top: 60px; }
+  }
+  @keyframes ripple { 0%, 51% { opacity: 0; transform: scale(.5); } 52% { opacity: 1; transform: scale(.5); } 62%, 100% { opacity: 0; transform: scale(3.5); } }
+  @keyframes btn {
+    0%, 50% { background: var(--accent); transform: scale(1); }
+    52% { background: var(--accent); transform: scale(.9); }
+    55% { background: var(--done); transform: scale(1.05); }
+    58%, 100% { background: var(--done); transform: scale(1); }
+  }
+  @keyframes label-a { 0% { opacity: 1; } 52% { opacity: 0; } 100% { opacity: 0; } }
+  @keyframes label-b { 0% { opacity: 0; } 52% { opacity: 1; } 100% { opacity: 1; } }
+
+  /* ---------- панель настроек ---------- */
+  .panel { width: 280px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
+  .panel h1 { font-size: 18px; margin: 0 0 4px; }
+  .panel label { display: flex; flex-direction: column; gap: 4px; color: #b9bac4; }
+  .panel input[type=text], .panel select {
+    background: #23242b; color: #fff; border: 1px solid #3a3b45; border-radius: 8px; padding: 8px; font-size: 14px;
+  }
+  .panel .row { display: flex; gap: 8px; align-items: center; }
+  .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+  .swatch.on { border-color: #fff; }
+  .panel button { background: #2f3040; color: #fff; border: 0; border-radius: 8px; padding: 9px; cursor: pointer; font-size: 14px; }
+  .panel .note { color: #8b8c96; font-size: 12px; line-height: 1.4; }
+
+  /* ?render=1 — только кадр, прозрачный фон: для будущей записи в видео */
+  body.render { background: transparent; display: block; }
+  body.render .panel { display: none; }
+  body.render .frame { border-radius: 0; box-shadow: none; background: transparent; }
+  body.render .fake-video { display: none; }
+</style>
+</head>
+<body>
+
+<div class="frame" id="frame">
+  <div class="fake-video">ВАШЕ ВИДЕО</div>
+
+  <div class="banner" id="banner">
+    <div class="avatar" id="avatar">Г</div>
+    <div class="text">
+      <span class="name" id="name">Глобус</span>
+      <span class="hint" id="hint">Новые видео каждый день</span>
+    </div>
+    <div class="btn">
+      <span class="shine"></span>
+      <svg class="bell" viewBox="0 0 24 24" fill="#fff" aria-hidden="true">
+        <path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/>
+      </svg>
+      <svg class="icon-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="labels"><span class="label" id="label">Подписаться</span><span class="label-done" id="labelDone">Вы подписаны</span></span>
+    </div>
+    <svg class="cursor" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 2l15 9-6.5 1.6L16 20l-2.6 1.3-3.6-7.3L4 18z" fill="#fff" stroke="#000" stroke-width="1.2"/>
+    </svg>
+  </div>
+</div>
+
+<div class="panel">
+  <h1>Плашка «Подпишись»</h1>
+  <label>Название группы <input type="text" id="inName" value="Глобус"></label>
+  <label>Подпись <input type="text" id="inHint" value="Новые видео каждый день"></label>
+  <label>Текст кнопки <input type="text" id="inLabel" value="Подписаться"></label>
+  <label>Где показывать
+    <select id="inPos">
+      <option value="top">Сверху</option>
+      <option value="center">По центру</option>
+      <option value="bottom">Снизу</option>
+    </select>
+  </label>
+  <div>
+    <div style="color:#b9bac4;margin-bottom:6px">Цвет кнопки</div>
+    <div class="row" id="swatches">
+      <div class="swatch on" data-c="#0077ff" data-d="#005fd1" style="background:#0077ff" title="VK"></div>
+      <div class="swatch" data-c="#ff2d2d" data-d="#cc1f1f" style="background:#ff2d2d" title="Красный"></div>
+      <div class="swatch" data-c="#1db954" data-d="#159443" style="background:#1db954" title="Зелёный"></div>
+      <div class="swatch" data-c="#ff8a00" data-d="#d97400" style="background:#ff8a00" title="Оранжевый"></div>
+      <div class="swatch" data-c="#8a3ffc" data-d="#6d28d9" style="background:#8a3ffc" title="Фиолетовый"></div>
+    </div>
+  </div>
+  <label class="row" style="flex-direction:row"><input type="checkbox" id="inTransp"> Прозрачный фон (как будет поверх видео)</label>
+  <button id="replay">↻ Проиграть заново</button>
+  <div class="note">
+    Цикл 4,5 с: выезжает → звенит колокольчик → блик → курсор нажимает → «Вы подписаны» → уезжает.
+    Скажите, что поменять: тайминг, стиль, текст, положение.
+  </div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const banner = $('banner');
+
+  // Режим записи: ?render=1 — без панели и фона; ?t=1.2 — заморозить кадр на 1.2 с.
+  const params = new URLSearchParams(location.search);
+  if (params.get('render') === '1') document.body.classList.add('render');
+  for (const [key, el] of [['name', 'name'], ['hint', 'hint'], ['label', 'label']])
+    if (params.has(key)) $(el).textContent = params.get(key);
+
+  // Перемотка всей анимации на момент t (секунды) — пригодится для покадровой записи.
+  window.seek = t => document.getAnimations().forEach(a => { a.pause(); a.currentTime = t * 1000; });
+  if (params.has('t')) window.seek(parseFloat(params.get('t')));
+
+  const sync = () => {
+    $('name').textContent = $('inName').value;
+    $('avatar').textContent = ($('inName').value.trim()[0] || '?').toUpperCase();
+    $('hint').textContent = $('inHint').value;
+    $('label').textContent = $('inLabel').value;
+  };
+  ['inName', 'inHint', 'inLabel'].forEach(id => $(id).addEventListener('input', sync));
+
+  $('inPos').addEventListener('change', e => {
+    banner.classList.remove('pos-top', 'pos-center', 'pos-bottom');
+    banner.classList.add('pos-' + e.target.value);
+    replay();
+  });
+  $('swatches').addEventListener('click', e => {
+    const s = e.target.closest('.swatch'); if (!s) return;
+    document.querySelectorAll('.swatch').forEach(x => x.classList.toggle('on', x === s));
+    document.documentElement.style.setProperty('--accent', s.dataset.c);
+    document.documentElement.style.setProperty('--accent-dark', s.dataset.d);
+  });
+  $('inTransp').addEventListener('change', e => $('frame').classList.toggle('transparent', e.target.checked));
+
+  function replay() { document.getAnimations().forEach(a => { a.currentTime = 0; a.play(); }); }
+  $('replay').addEventListener('click', replay);
+</script>
+</body>
+</html>

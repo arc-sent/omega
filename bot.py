@@ -30,6 +30,7 @@ import scheduler
 import account_source
 import video_processor
 import metrics
+import banner
 from vk import resolve_screen_name, fetch_group_name
 from source_reader import check_source, fetch_candidates, SourceError
 
@@ -929,6 +930,7 @@ def rule_detail_text(r) -> str:
         f"↕️ Порядок: {order}\n"
         f"🔄 Перезаливка: {repost}\n"
         f"📝 Описание: {(r['description'] or '—')[:100]}\n"
+        f"🏷 Плашка: {banner.describe(banner.parse_config(r['banner']))}\n"
         f"✅ Опубликовано: {db.count_published(r['id'])}"
     )
 
@@ -942,7 +944,8 @@ def rule_detail_kb(r) -> InlineKeyboardMarkup:
          InlineKeyboardButton("🕒 Слоты", callback_data=f"rule_slots_{rid}")],
         [InlineKeyboardButton("⏱ Длительность", callback_data=f"rule_dur_{rid}"),
          InlineKeyboardButton("↕️ Порядок", callback_data=f"rule_order_{rid}")],
-        [InlineKeyboardButton("📝 Описание", callback_data=f"rule_desc_{rid}")],
+        [InlineKeyboardButton("📝 Описание", callback_data=f"rule_desc_{rid}"),
+         InlineKeyboardButton("🏷 Плашка", callback_data=f"bn_open_{rid}")],
         [InlineKeyboardButton(
             "🔄 Перезаливка: выкл" if not r["allow_repost"] else "🔄 Перезаливка: вкл",
             callback_data=f"rule_repost_{rid}",
@@ -951,6 +954,128 @@ def rule_detail_kb(r) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🗑 Удалить правило", callback_data=f"rule_del_{rid}")],
         [InlineKeyboardButton("⬅️ К списку", callback_data="rule_list")],
     ])
+
+
+# ─── Плашка «Подписаться» (banner.py) ─────────────────────────────────────────
+
+def banner_text(r) -> str:
+    cfg = banner.parse_config(r["banner"])
+    title = f"«{cfg['title']}»" if cfg["title"] else "авто — название группы из VK"
+    hint = f"«{cfg['hint']}»" if cfg["hint"] else "нет"
+    return (
+        f"🏷 Плашка «Подписаться» · правило #{r['id']}\n"
+        f"👥 {r['source_name']} → {r['group_name']}\n\n"
+        f"Статус: {'✅ включена' if cfg['enabled'] else '⛔ выключена'}\n"
+        f"Название: {title}\n"
+        f"Аватарка: из VK (нет — буква на цветном круге)\n"
+        f"↳ из VK берутся один раз; поменяли в группе — нажми «🔄 Название и аватарка»\n"
+        f"Подпись: {hint}\n"
+        f"Кнопка: «{cfg['button']}»\n"
+        f"Где: {banner.POSITIONS[cfg['position']]} · когда: {banner.WHEN[cfg['when']]}\n"
+        f"Цвет: {banner.COLORS[cfg['color']][0]} · размер: {banner.SIZES[cfg['size']][0]}\n"
+        f"Клик курсором → «{banner.DONE_LABEL}»: {'да' if cfg['click'] else 'нет'}\n\n"
+        f"ℹ️ Плашка вшивается в ролик перед публикацией (перекодирование, как у «Обработки»). "
+        f"Ролики длиннее {banner.MAX_DURATION} с уходят без неё. Если наложить не вышло — "
+        f"ролик всё равно публикуется, причина в /errors."
+    )
+
+
+def banner_kb(r) -> InlineKeyboardMarkup:
+    rid = r["id"]
+    cfg = banner.parse_config(r["banner"])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⛔ Выключить" if cfg["enabled"] else "✅ Включить",
+                              callback_data=f"bn_toggle_{rid}")],
+        [InlineKeyboardButton(f"📍 {banner.POSITIONS[cfg['position']]}", callback_data=f"bn_pos_{rid}"),
+         InlineKeyboardButton(f"⏱ {banner.WHEN[cfg['when']]}", callback_data=f"bn_when_{rid}")],
+        [InlineKeyboardButton(f"🎨 {banner.COLORS[cfg['color']][0]}", callback_data=f"bn_color_{rid}"),
+         InlineKeyboardButton(f"📏 {banner.SIZES[cfg['size']][0]}", callback_data=f"bn_size_{rid}")],
+        [InlineKeyboardButton(f"🖱 Клик: {'вкл' if cfg['click'] else 'выкл'}", callback_data=f"bn_click_{rid}")],
+        [InlineKeyboardButton("✏️ Название", callback_data=f"rule_btitle_{rid}"),
+         InlineKeyboardButton("✏️ Подпись", callback_data=f"rule_bhint_{rid}"),
+         InlineKeyboardButton("✏️ Кнопка", callback_data=f"rule_bbtn_{rid}")],
+        [InlineKeyboardButton("🔄 Название и аватарка", callback_data=f"bn_refresh_{rid}"),
+         InlineKeyboardButton("👁 Предпросмотр", callback_data=f"bn_prev_{rid}")],
+        [InlineKeyboardButton("⬅️ К правилу", callback_data=f"rule_open_{rid}")],
+    ])
+
+
+_BANNER_CYCLES = {
+    "pos":   ("position", banner.POSITIONS),
+    "when":  ("when", banner.WHEN),
+    "color": ("color", banner.COLORS),
+    "size":  ("size", banner.SIZES),
+}
+
+
+async def banner_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    _, action, rid = query.data.split("_")
+    r = db.get_rule(int(rid))
+    if not r or r["telegram_id"] != update.effective_user.id:
+        await query.answer("Правило не найдено", show_alert=True)
+        return
+    cfg = banner.parse_config(r["banner"])
+
+    if action == "prev":
+        await query.answer("Рисую предпросмотр…")
+        await _send_banner_preview(query.message, r, cfg)
+        return
+
+    if action == "refresh":
+        await query.answer("Обновляю из VK…")
+        token = db.get_vk_token_by_account(r["account_id"]) if r["account_id"] else None
+        loop = asyncio.get_running_loop()
+        try:
+            name, avatar = await loop.run_in_executor(
+                None, lambda: banner.group_brand(token, r["vk_group_id"], r["group_name"],
+                                                 refresh=True))
+        except Exception as exc:
+            await query.message.reply_text(f"❌ Не удалось обновить из VK: {exc}")
+            return
+        await query.message.reply_text(
+            f"🔄 Обновлено из VK.\nНазвание: {name}\n"
+            f"Аватарка: {'есть' if avatar else 'нет — будет буква'}\n"
+            f"Новые ролики пойдут уже с ними. Посмотреть — «👁 Предпросмотр».")
+        return
+
+    await query.answer()
+    if action == "toggle":
+        cfg["enabled"] = not cfg["enabled"]
+    elif action == "click":
+        cfg["click"] = not cfg["click"]
+    elif action in _BANNER_CYCLES:
+        key, options = _BANNER_CYCLES[action]
+        cfg[key] = banner.cycle(options, cfg[key])
+    if action != "open":
+        db.update_rule(r["id"], banner=banner.dump_config(cfg))
+        r = db.get_rule(r["id"])
+    await query.edit_message_text(banner_text(r), reply_markup=banner_kb(r))
+
+
+async def _send_banner_preview(message, r, cfg) -> None:
+    """Отрисовать плашку на тёмном фоне 9:16 и прислать анимацией."""
+    import tempfile
+    token = db.get_vk_token_by_account(r["account_id"]) if r["account_id"] else None
+    fd, out = tempfile.mkstemp(suffix=".mp4")
+    os.close(fd)
+    loop = asyncio.get_running_loop()
+    try:
+        async with scheduler._process_semaphore():  # не грузить ядро вместе с публикацией
+            await loop.run_in_executor(
+                None, banner.preview, cfg, token, r["vk_group_id"], r["group_name"], out)
+        with open(out, "rb") as f:
+            await message.reply_animation(
+                f, caption="👁 Так плашка ляжет поверх ролика"
+                           + ("" if cfg["enabled"] else " (сейчас выключена)"))
+    except Exception as exc:
+        logger.exception("Предпросмотр плашки не удался")
+        await message.reply_text(f"❌ Предпросмотр не удался: {exc}")
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
 
 
 async def _plan_and_notify(query, context, rule_id: int) -> None:
@@ -1136,7 +1261,14 @@ _RULE_FIELD_PROMPTS = {
     "desc":  "Пришли текст описания к записям (или «-», чтобы убрать):",
     "dur":   ("Фильтр по длительности в секундах. Пришли «min max» (например «30 60»).\n"
               "Только минимум: «30 -». Только максимум: «- 60». Убрать фильтр: «-»."),
+    "btitle": (f"Название на плашке (до {banner.MAX_TEXT} символов).\n"
+               "«-» — брать название группы из VK автоматически."),
+    "bhint":  (f"Подпись под названием (до {banner.MAX_TEXT} символов), например «Новые видео каждый день».\n"
+               "«-» — без подписи."),
+    "bbtn":   (f"Текст кнопки (до {banner.MAX_TEXT} символов), например «Подписаться».\n"
+               "«-» — вернуть «Подписаться»."),
 }
+_BANNER_FIELDS = {"btitle": "title", "bhint": "hint", "bbtn": "button"}
 
 
 async def rule_edit_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1227,13 +1359,27 @@ async def rule_edit_save(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             error = err
         else:
             db.update_rule(rid, min_duration=lo, max_duration=hi)
+    elif field in _BANNER_FIELDS:
+        key = _BANNER_FIELDS[field]
+        if text != "-" and len(text) > banner.MAX_TEXT:
+            error = f"Слишком длинно: максимум {banner.MAX_TEXT} символов."
+        else:
+            cfg = banner.parse_config(db.get_rule(rid)["banner"])
+            if text == "-":
+                cfg[key] = {"title": None, "hint": "", "button": banner.DEFAULTS["button"]}[key]
+            else:
+                cfg[key] = text
+            db.update_rule(rid, banner=banner.dump_config(cfg))
 
     if error:
         await update.message.reply_text(f"❌ {error} Попробуй ещё раз или /cancel.")
         return RULE_EDIT_VALUE
 
     r = db.get_rule(rid)
-    await update.message.reply_text(rule_detail_text(r), reply_markup=rule_detail_kb(r))
+    if field in _BANNER_FIELDS:
+        await update.message.reply_text(banner_text(r), reply_markup=banner_kb(r))
+    else:
+        await update.message.reply_text(rule_detail_text(r), reply_markup=rule_detail_kb(r))
     context.user_data.pop("edit_rule_id", None)
     context.user_data.pop("edit_rule_field", None)
     return ConversationHandler.END
@@ -2076,7 +2222,7 @@ def main() -> None:
     )
 
     rule_edit_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(rule_edit_start, pattern=r"^rule_(nday|slots|desc|dur)_\d+$")],
+        entry_points=[CallbackQueryHandler(rule_edit_start, pattern=r"^rule_(nday|slots|desc|dur|btitle|bhint|bbtn)_\d+$")],
         states={
             RULE_EDIT_VALUE: [MessageHandler(filters.TEXT & ~filters.COMMAND, rule_edit_save)],
             RULE_DESC_PICK: [CallbackQueryHandler(
@@ -2117,6 +2263,7 @@ def main() -> None:
     app.add_handler(CommandHandler("metrics", cmd_metrics))
     app.add_handler(CommandHandler("reparse", cmd_reparse))
     app.add_handler(CallbackQueryHandler(metrics_callback, pattern=r"^met_(scope_(bot|all)|(refresh|text|chart_\d+)(_(bot|all))?)$"))
+    app.add_handler(CallbackQueryHandler(banner_button, pattern=r"^bn_(open|toggle|pos|when|color|size|click|prev|refresh)_\d+$"))
     app.add_handler(CallbackQueryHandler(stats_callback, pattern=r"^stats_period_"))
     app.add_handler(CallbackQueryHandler(stats_chart_callback, pattern=r"^stats_chart_"))
     app.add_handler(CallbackQueryHandler(errors_callback, pattern=r"^err_"))
